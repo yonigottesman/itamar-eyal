@@ -316,8 +316,8 @@ class MenuScene extends Phaser.Scene {
     this.bg = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-space').setOrigin(0, 0);
     this.bg.tileScaleX = this.bg.tileScaleY = GAME_WIDTH / 256;
 
-    this.add.text(cx, 150, 'RETRO', { fontFamily: 'monospace', fontSize: '52px', color: '#9de1ff', fontStyle: 'bold' }).setOrigin(0.5);
-    this.add.text(cx, 205, 'SPACE SHOOTER', { fontFamily: 'monospace', fontSize: '30px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5);
+    this.add.text(cx, 150, 'BLADE &', { fontFamily: 'monospace', fontSize: '50px', color: '#9de1ff', fontStyle: 'bold' }).setOrigin(0.5);
+    this.add.text(cx, 202, 'BLASTER', { fontFamily: 'monospace', fontSize: '50px', color: '#ffd86b', fontStyle: 'bold' }).setOrigin(0.5);
 
     // ship flavor
     this.add.sprite(cx - 46, 285, 'ship-red', 2).setScale(1.6);
