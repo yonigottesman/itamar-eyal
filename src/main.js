@@ -11,6 +11,8 @@ const SHIP_SPEED = 320;
 const FIRE_RATE = 180;
 const BULLET_SPEED = 620;
 const PLAYER_INVULN = 1200;
+const PLAYER_MAX_HEALTH = 5;
+const KILLS_TO_REVIVE = 5;
 
 // Enemy tuning
 const ENEMY_BULLET_SPEED = 260;
@@ -63,6 +65,9 @@ class Player {
     this.lastFired = 0;
     this.invulnUntil = 0;
     this.alive = true;
+    this.maxHealth = PLAYER_MAX_HEALTH;
+    this.health = this.maxHealth;
+    this.startX = x;
 
     this.ship = scene.physics.add.sprite(x, GAME_HEIGHT - 110, texture, 2);
     this.ship.setCollideWorldBounds(true);
@@ -102,13 +107,40 @@ class Player {
 
   hit(time) {
     if (!this.alive || time < this.invulnUntil) return;
+    this.health -= 1;
     this.invulnUntil = time + PLAYER_INVULN;
-    this.ship.setTintFill(0xffffff);
-    this.scene.time.delayedCall(80, () => this.ship.clearTint());
     this.scene.cameras.main.shake(120, 0.006);
+    if (this.health <= 0) { this.die(); return; }
+    this.ship.setTintFill(0xffffff);
+    this.scene.time.delayedCall(80, () => { if (this.alive) this.ship.clearTint(); });
     this.scene.tweens.add({
       targets: this.ship, alpha: 0.25, duration: 120, yoyo: true, repeat: 4,
-      onComplete: () => this.ship.setAlpha(1),
+      onComplete: () => { if (this.alive) this.ship.setAlpha(1); },
+    });
+  }
+
+  die() {
+    this.alive = false;
+    this.ship.clearTint().setVisible(false);
+    this.ship.body.stop();
+    this.ship.body.enable = false;
+    this.thrust.setVisible(false);
+    this.scene.spawnExplosion(this.ship.x, this.ship.y, 1.4);
+    this.scene.onPlayerDied(this);
+  }
+
+  revive() {
+    this.health = this.maxHealth;
+    this.alive = true;
+    this.ship.setPosition(this.startX, GAME_HEIGHT - 110);
+    this.ship.setVelocity(0, 0);
+    this.ship.body.enable = true;
+    this.ship.setVisible(true).setAlpha(1).clearTint();
+    this.thrust.setVisible(true);
+    this.invulnUntil = this.scene.time.now + 1800;
+    this.scene.tweens.add({
+      targets: this.ship, alpha: 0.3, duration: 150, yoyo: true, repeat: 6,
+      onComplete: () => { if (this.alive) this.ship.setAlpha(1); },
     });
   }
 }
@@ -176,7 +208,7 @@ class Enemy extends Phaser.Physics.Arcade.Sprite {
     } else if (this.swayAmp) {
       this.x = this.homeX + Math.sin(time * 0.0018 + this.phase) * this.swayAmp;
     }
-    if (!this.scene.stageComplete && Math.random() < this.fireChance) {
+    if (!this.scene.stageComplete && !this.scene.gameIsOver && Math.random() < this.fireChance) {
       if (this.isBoss) {
         // spread shot — a fan of 5 bullets fanning outward
         for (const vx of [-160, -80, 0, 80, 160]) {
@@ -192,8 +224,11 @@ class Enemy extends Phaser.Physics.Arcade.Sprite {
 // ---------------------------------------------------------------------------
 // Scene
 // ---------------------------------------------------------------------------
-class GameScene extends Phaser.Scene {
-  constructor() { super('game'); }
+// ---------------------------------------------------------------------------
+// Preload — load every asset and build the (global) animations once.
+// ---------------------------------------------------------------------------
+class PreloadScene extends Phaser.Scene {
+  constructor() { super('preload'); }
 
   preload() {
     this.load.spritesheet('ship-red', 'assets/ship.png', { frameWidth: 48, frameHeight: 48 });
@@ -210,12 +245,6 @@ class GameScene extends Phaser.Scene {
   }
 
   create() {
-    // Single tiled space layer, scaled up so it fills the width with ~one tile
-    // (minimizes horizontal seams) and scrolls downward for the forward vibe.
-    this.bgSpace = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-space').setOrigin(0, 0);
-    this.bgSpace.tileScaleX = this.bgSpace.tileScaleY = GAME_WIDTH / 256;
-
-    // --- Animations ---
     this.anims.create({ key: 'thrust-burn', frames: this.anims.generateFrameNumbers('thrust', { start: 0, end: 1 }), frameRate: 12, repeat: -1 });
     this.anims.create({ key: 'bolt-fly', frames: this.anims.generateFrameNumbers('bolt', { start: 0, end: 3 }), frameRate: 16, repeat: -1 });
     this.anims.create({ key: 'waveform-fly', frames: this.anims.generateFrameNumbers('waveform', { start: 0, end: 3 }), frameRate: 16, repeat: -1 });
@@ -224,6 +253,66 @@ class GameScene extends Phaser.Scene {
       this.anims.create({ key: `${key}-idle`, frames: this.anims.generateFrameNumbers(key, { start: 0, end: cfg.frames - 1 }), frameRate: 8, repeat: -1 });
     }
     this.anims.create({ key: 'explode', frames: this.anims.generateFrameNumbers('explosion', { start: 0, end: 6 }), frameRate: 18, repeat: 0 });
+    this.scene.start('menu');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Menu — title screen with a Start button.
+// ---------------------------------------------------------------------------
+class MenuScene extends Phaser.Scene {
+  constructor() { super('menu'); }
+
+  create() {
+    const cx = GAME_WIDTH / 2;
+    this.bg = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-space').setOrigin(0, 0);
+    this.bg.tileScaleX = this.bg.tileScaleY = GAME_WIDTH / 256;
+
+    this.add.text(cx, 150, 'RETRO', { fontFamily: 'monospace', fontSize: '52px', color: '#9de1ff', fontStyle: 'bold' }).setOrigin(0.5);
+    this.add.text(cx, 205, 'SPACE SHOOTER', { fontFamily: 'monospace', fontSize: '30px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5);
+
+    // ship flavor
+    this.add.sprite(cx - 46, 285, 'ship-red', 2).setScale(1.6);
+    this.add.sprite(cx + 46, 285, 'ship-yellow', 2).setScale(1.6);
+
+    // Start button
+    const btn = this.add.text(cx, 400, '  START  ', {
+      fontFamily: 'monospace', fontSize: '30px', color: '#0a0a12',
+      backgroundColor: '#9de1ff', fontStyle: 'bold', padding: { x: 22, y: 12 },
+    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+    btn.on('pointerover', () => btn.setScale(1.08));
+    btn.on('pointerout', () => btn.setScale(1));
+    btn.on('pointerdown', () => this.startGame());
+
+    this.add.text(cx, 470, 'or press SPACE / ENTER', { fontFamily: 'monospace', fontSize: '13px', color: '#9de1ff' }).setOrigin(0.5).setAlpha(0.7);
+
+    this.add.text(cx, 560, 'P1 red: DFGR + A', { fontFamily: 'monospace', fontSize: '13px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.9);
+    this.add.text(cx, 582, 'P2 yellow: ARROWS + ENTER', { fontFamily: 'monospace', fontSize: '13px', color: '#ffd86b' }).setOrigin(0.5).setAlpha(0.9);
+    this.add.text(cx, 620, 'Two players · 5 waves · beat the boss', { fontFamily: 'monospace', fontSize: '12px', color: '#ffffff' }).setOrigin(0.5).setAlpha(0.6);
+
+    this.input.keyboard.once('keydown-SPACE', () => this.startGame());
+    this.input.keyboard.once('keydown-ENTER', () => this.startGame());
+  }
+
+  startGame() {
+    if (this.starting) return;
+    this.starting = true;
+    this.scene.start('game');
+  }
+
+  update(_time, delta) {
+    this.bg.tilePositionY -= 40 * (delta / 1000);
+  }
+}
+
+class GameScene extends Phaser.Scene {
+  constructor() { super('game'); }
+
+  create() {
+    // Single tiled space layer, scaled up so it fills the width with ~one tile
+    // (minimizes horizontal seams) and scrolls downward for the forward vibe.
+    this.bgSpace = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-space').setOrigin(0, 0);
+    this.bgSpace.tileScaleX = this.bgSpace.tileScaleY = GAME_WIDTH / 256;
 
     // --- Groups ---
     this.playerBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 80 });
@@ -231,10 +320,11 @@ class GameScene extends Phaser.Scene {
     this.enemies = this.physics.add.group({ classType: Enemy, maxSize: 24, runChildUpdate: true });
 
     // --- Input ---
-    const keys = this.input.keyboard.addKeys('W,A,S,D,SPACE,UP,DOWN,LEFT,RIGHT,ENTER');
+    const keys = this.input.keyboard.addKeys('A,D,F,G,R,UP,DOWN,LEFT,RIGHT,ENTER');
     this.players = [
+      // P1 red — D/F/G/R cluster to move (R up, F down, D left, G right), A to shoot
       new Player(this, { x: GAME_WIDTH * 0.35, texture: 'ship-red', bulletKind: 'waveform',
-        controls: { left: keys.A, right: keys.D, up: keys.W, down: keys.S, fire: keys.SPACE } }),
+        controls: { left: keys.D, right: keys.G, up: keys.R, down: keys.F, fire: keys.A } }),
       new Player(this, { x: GAME_WIDTH * 0.65, texture: 'ship-yellow', bulletKind: 'pulse',
         controls: { left: keys.LEFT, right: keys.RIGHT, up: keys.UP, down: keys.DOWN, fire: keys.ENTER } }),
     ];
@@ -247,8 +337,12 @@ class GameScene extends Phaser.Scene {
     }
 
     // --- HUD ---
-    this.waveLabel = this.add.text(10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#9de1ff' }).setDepth(50);
-    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, 'P1 red: WASD + SPACE',
+    this.waveLabel = this.add.text(GAME_WIDTH / 2, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#9de1ff' }).setOrigin(0.5, 0).setDepth(50);
+    this.hpText = [
+      this.add.text(10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ff8a6b' }).setOrigin(0, 0).setDepth(50),
+      this.add.text(GAME_WIDTH - 10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ffd86b' }).setOrigin(1, 0).setDepth(50),
+    ];
+    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, 'P1 red: DFGR + A',
       { fontFamily: 'monospace', fontSize: '12px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.85);
     this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 14, 'P2 yellow: ARROWS + ENTER',
       { fontFamily: 'monospace', fontSize: '12px', color: '#ffd86b' }).setOrigin(0.5).setAlpha(0.85);
@@ -257,6 +351,9 @@ class GameScene extends Phaser.Scene {
     this.waveIndex = -1;
     this.waveTransitioning = false;
     this.stageComplete = false;
+    this.gameIsOver = false;
+    this.pendingRevive = null;
+    this.reviveProgress = 0;
     this.boss = null;
     this.bossBar = this.add.graphics().setDepth(60);
     this.startWave(0);
@@ -296,10 +393,56 @@ class GameScene extends Phaser.Scene {
 
   onEnemyKilled(wasBoss) {
     if (wasBoss) { this.boss = null; this.bossBar.clear(); this.completeStage(); return; }
+    // count kills toward reviving a downed player
+    if (this.pendingRevive && !this.gameIsOver) {
+      this.reviveProgress += 1;
+      if (this.reviveProgress >= KILLS_TO_REVIVE) this.revivePlayer();
+    }
     if (this.stageComplete || this.waveTransitioning) return;
     if (this.enemies.countActive(true) === 0) {
       if (this.waveIndex + 1 < WAVES.length) this.startWave(this.waveIndex + 1);
     }
+  }
+
+  onPlayerDied(player) {
+    const idx = this.players.indexOf(player);
+    const other = this.players.find((p) => p !== player);
+    if (!other || !other.alive) { this.gameOver(); return; }
+    this.pendingRevive = player;
+    this.reviveProgress = 0;
+    this.showBanner(`P${idx + 1} DOWN`, '#ff6b6b');
+  }
+
+  revivePlayer() {
+    const p = this.pendingRevive;
+    this.pendingRevive = null;
+    this.reviveProgress = 0;
+    if (p) {
+      p.revive();
+      this.showBanner(`P${this.players.indexOf(p) + 1} REVIVED`, '#9dff9d');
+    }
+  }
+
+  gameOver() {
+    this.gameIsOver = true;
+    this.pendingRevive = null;
+    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 10, 'GAME OVER',
+      { fontFamily: 'monospace', fontSize: '38px', color: '#ff5a5a', fontStyle: 'bold' })
+      .setOrigin(0.5).setDepth(100);
+    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 30, 'returning to menu...',
+      { fontFamily: 'monospace', fontSize: '14px', color: '#ffffff' }).setOrigin(0.5).setDepth(100).setAlpha(0.8);
+    this.time.delayedCall(3200, () => this.scene.start('menu'));
+  }
+
+  updateHud() {
+    const labels = ['P1', 'P2'];
+    this.players.forEach((p, i) => {
+      let s;
+      if (p.alive) s = `${labels[i]} ` + '♥'.repeat(p.health);
+      else if (this.pendingRevive === p) s = `${labels[i]} DOWN ${this.reviveProgress}/${KILLS_TO_REVIVE}`;
+      else s = `${labels[i]} OUT`;
+      this.hpText[i].setText(s);
+    });
   }
 
   completeStage() {
@@ -311,6 +454,7 @@ class GameScene extends Phaser.Scene {
     this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 18, 'Stage 2 coming soon...',
       { fontFamily: 'monospace', fontSize: '15px', color: '#ffffff' })
       .setOrigin(0.5).setDepth(100).setAlpha(0.85);
+    this.time.delayedCall(4500, () => this.scene.start('menu'));
   }
 
   updateBossBar() {
@@ -404,6 +548,7 @@ class GameScene extends Phaser.Scene {
     for (const p of this.players) p.update(time);
 
     this.updateBossBar();
+    this.updateHud();
 
     this.playerBullets.children.each((b) => {
       if (b.active && b.y < -40) this.recycleBullet(this.playerBullets, b);
@@ -425,7 +570,7 @@ const config = {
   backgroundColor: '#05060f',
   physics: { default: 'arcade', arcade: { debug: false } },
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [GameScene],
+  scene: [PreloadScene, MenuScene, GameScene],
 };
 
 new Phaser.Game(config);
