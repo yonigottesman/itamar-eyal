@@ -1,6 +1,7 @@
-// Retro space shooter — two-player co-op with enemies.
-// Players move + shoot; enemies descend, shoot back, have HP and die when
-// hit enough. No score yet. Built with Phaser 3.
+// Retro space shooter — two-player co-op, Stage 1.
+// 5 waves of enemies that fly into a formation and hold there until killed,
+// culminating in a giant-frog boss. Clearing the boss ends the stage.
+// Built with Phaser 3.
 
 const GAME_WIDTH = 480;
 const GAME_HEIGHT = 720;
@@ -9,24 +10,47 @@ const GAME_HEIGHT = 720;
 const SHIP_SPEED = 320;
 const FIRE_RATE = 180;
 const BULLET_SPEED = 620;
-const PLAYER_INVULN = 1200;   // ms of blinking safety after a hit
+const PLAYER_INVULN = 1200;
 
 // Enemy tuning
 const ENEMY_BULLET_SPEED = 260;
-const SPAWN_EVERY = 1100;     // ms between enemy spawns
-const MAX_ENEMIES = 8;
+const ENTER_SPEED = 140;       // speed enemies fly in at
+const BOSS_HP = 50;
+const BOSS_SCALE = 4;
 
-// Background scroll speeds — parallax gives the "flying forward" vibe.
-const BG_BACK_SPEED = 40;
-const BG_STARS_SPEED = 140;
+// Background scroll speed (texture px/sec)
+const BG_SPACE_SPEED = 60;
 
-// Per-type enemy config: sprite sheet frame count, HP, downward speed, and
-// how likely it is to fire on each fire-check tick.
+// Per-type enemy config.
 const ENEMY_TYPES = {
-  'enemy-01': { frames: 5, hp: 3, speed: 70,  fireChance: 0.010, sway: 60 },
-  'enemy-02': { frames: 4, hp: 4, speed: 55,  fireChance: 0.014, sway: 20 },
-  'enemy-03': { frames: 4, hp: 5, speed: 90,  fireChance: 0.008, sway: 90 },
+  'enemy-01': { frames: 5, hp: 3, fireChance: 0.006, sway: 26 },
+  'enemy-02': { frames: 4, hp: 4, fireChance: 0.008, sway: 12 },
+  'enemy-03': { frames: 4, hp: 5, fireChance: 0.005, sway: 34 },
 };
+
+// Wave plan for Stage 1. (Wave 4 = 16 follows the 2/4/8 doubling pattern.)
+const WAVES = [
+  { count: 2 },
+  { count: 4 },
+  { count: 8 },
+  { count: 16 },
+  { boss: true },
+];
+
+// Layout N enemies into a centered grid near the top of the screen.
+function formationPositions(count) {
+  const perRow = Math.min(count, 6);
+  const spacingX = 66, spacingY = 58, topY = 96;
+  const positions = [];
+  for (let i = 0; i < count; i++) {
+    const row = Math.floor(i / perRow);
+    const col = i % perRow;
+    const rowCount = Math.min(perRow, count - row * perRow);
+    const rowWidth = (rowCount - 1) * spacingX;
+    positions.push({ x: GAME_WIDTH / 2 - rowWidth / 2 + col * spacingX, y: topY + row * spacingY });
+  }
+  return positions;
+}
 
 // ---------------------------------------------------------------------------
 // Player
@@ -44,7 +68,6 @@ class Player {
     this.ship.setCollideWorldBounds(true);
     this.ship.body.setSize(28, 40).setOffset(10, 6);
     this.ship.owner = this;
-    this.startX = x;
 
     this.thrust = scene.add.sprite(x, this.ship.y + 26, 'thrust').play('thrust-burn');
   }
@@ -80,7 +103,6 @@ class Player {
   hit(time) {
     if (!this.alive || time < this.invulnUntil) return;
     this.invulnUntil = time + PLAYER_INVULN;
-    // knockback + flash + blink
     this.ship.setTintFill(0xffffff);
     this.scene.time.delayedCall(80, () => this.ship.clearTint());
     this.scene.cameras.main.shake(120, 0.006);
@@ -92,59 +114,78 @@ class Player {
 }
 
 // ---------------------------------------------------------------------------
-// Enemy
+// Enemy — flies into formation, holds, shoots. Stays until killed.
 // ---------------------------------------------------------------------------
 class Enemy extends Phaser.Physics.Arcade.Sprite {
   constructor(scene, x, y, texture) {
     super(scene, x, y, texture, 0);
   }
 
-  spawn(x, typeKey) {
+  spawn(homeX, homeY, typeKey, { boss = false } = {}) {
     const cfg = ENEMY_TYPES[typeKey];
     this.typeKey = typeKey;
-    this.hp = cfg.hp;
-    this.baseX = x;
-    this.swayAmp = cfg.sway;
-    this.phase = x; // deterministic-ish per-spawn offset
+    this.isBoss = boss;
+    this.hp = boss ? BOSS_HP : cfg.hp;
+    this.homeX = homeX;
+    this.homeY = homeY;
+    this.swayAmp = boss ? 0 : cfg.sway;
+    this.fireChance = boss ? 0.05 : cfg.fireChance;
+    this.phase = homeX;
+    this.state = 'enter';
 
-    this.enableBody(true, x, -40, true, true);
+    this.enableBody(true, homeX, -70, true, true);
     this.setTexture(typeKey);
     this.play(`${typeKey}-idle`);
-    this.setVelocityY(cfg.speed);
-    this.body.setSize(34, 34).setOffset(7, 7);
     this.setAlpha(1).clearTint();
+    this.setScale(boss ? BOSS_SCALE : 1);
+    if (boss) this.body.setSize(42, 42).setOffset(3, 3);
+    else this.body.setSize(34, 34).setOffset(7, 7);
+    this.setVelocity(0, ENTER_SPEED);
     return this;
   }
 
-  takeDamage(amount, time) {
+  takeDamage(amount) {
     this.hp -= amount;
     this.setTintFill(0xffffff);
     this.scene.time.delayedCall(60, () => { if (this.active) this.clearTint(); });
-    if (this.hp <= 0) {
-      this.die();
-      return true;
-    }
+    if (this.hp <= 0) { this.die(); return true; }
     return false;
   }
 
   die() {
-    this.scene.spawnExplosion(this.x, this.y);
+    const wasBoss = this.isBoss;
+    this.scene.spawnExplosion(this.x, this.y, wasBoss ? BOSS_SCALE : 1);
     this.disableBody(true, true);
+    this.setScale(1);
+    this.scene.onEnemyKilled(wasBoss);
   }
 
   preUpdate(time, delta) {
     super.preUpdate(time, delta);
-    // gentle horizontal sway
-    if (this.swayAmp) {
-      this.x = this.baseX + Math.sin((time * 0.002) + this.phase) * this.swayAmp;
+    if (this.state === 'enter') {
+      if (this.y >= this.homeY) {
+        this.y = this.homeY;
+        this.setVelocity(0, 0);
+        this.state = 'hold';
+      }
+      return;
     }
-    // fire downward
-    const cfg = ENEMY_TYPES[this.typeKey];
-    if (this.y > 0 && this.y < GAME_HEIGHT - 120 && Math.random() < cfg.fireChance) {
-      this.scene.fireEnemyBullet(this.x, this.y + 26);
+    // hold: patrol / sway, and shoot
+    if (this.isBoss) {
+      this.x = GAME_WIDTH / 2 + Math.sin(time * 0.0009) * 120;
+    } else if (this.swayAmp) {
+      this.x = this.homeX + Math.sin(time * 0.0018 + this.phase) * this.swayAmp;
     }
-    // despawn off the bottom
-    if (this.y > GAME_HEIGHT + 50) this.disableBody(true, true);
+    if (!this.scene.stageComplete && Math.random() < this.fireChance) {
+      if (this.isBoss) {
+        // spread shot — a fan of 5 bullets fanning outward
+        for (const vx of [-160, -80, 0, 80, 160]) {
+          this.scene.fireEnemyBullet(this.x, this.y + 70, vx);
+        }
+      } else {
+        this.scene.fireEnemyBullet(this.x, this.y + 26);
+      }
+    }
   }
 }
 
@@ -165,13 +206,14 @@ class GameScene extends Phaser.Scene {
     this.load.spritesheet('enemy-02', 'assets/enemy-02.png', { frameWidth: 48, frameHeight: 48 });
     this.load.spritesheet('enemy-03', 'assets/enemy-03.png', { frameWidth: 48, frameHeight: 48 });
     this.load.spritesheet('explosion', 'assets/enemy-explosion.png', { frameWidth: 80, frameHeight: 80 });
-    this.load.image('bg-back', 'assets/bg-back.png');
-    this.load.image('bg-stars', 'assets/bg-stars.png');
+    this.load.image('bg-space', 'assets/bg-space.png');
   }
 
   create() {
-    this.bgBack = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-back').setOrigin(0, 0);
-    this.bgStars = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-stars').setOrigin(0, 0);
+    // Single tiled space layer, scaled up so it fills the width with ~one tile
+    // (minimizes horizontal seams) and scrolls downward for the forward vibe.
+    this.bgSpace = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'bg-space').setOrigin(0, 0);
+    this.bgSpace.tileScaleX = this.bgSpace.tileScaleY = GAME_WIDTH / 256;
 
     // --- Animations ---
     this.anims.create({ key: 'thrust-burn', frames: this.anims.generateFrameNumbers('thrust', { start: 0, end: 1 }), frameRate: 12, repeat: -1 });
@@ -185,8 +227,8 @@ class GameScene extends Phaser.Scene {
 
     // --- Groups ---
     this.playerBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 80 });
-    this.enemyBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 80 });
-    this.enemies = this.physics.add.group({ classType: Enemy, maxSize: MAX_ENEMIES, runChildUpdate: true });
+    this.enemyBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 120 });
+    this.enemies = this.physics.add.group({ classType: Enemy, maxSize: 24, runChildUpdate: true });
 
     // --- Input ---
     const keys = this.input.keyboard.addKeys('W,A,S,D,SPACE,UP,DOWN,LEFT,RIGHT,ENTER');
@@ -204,14 +246,93 @@ class GameScene extends Phaser.Scene {
       this.physics.add.overlap(this.enemies, p.ship, this.onEnemyTouchesPlayer, null, this);
     }
 
-    // --- Enemy spawner ---
-    this.time.addEvent({ delay: SPAWN_EVERY, loop: true, callback: this.spawnEnemy, callbackScope: this });
-
     // --- HUD ---
+    this.waveLabel = this.add.text(10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#9de1ff' }).setDepth(50);
     this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, 'P1 red: WASD + SPACE',
       { fontFamily: 'monospace', fontSize: '12px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.85);
     this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 14, 'P2 yellow: ARROWS + ENTER',
       { fontFamily: 'monospace', fontSize: '12px', color: '#ffd86b' }).setOrigin(0.5).setAlpha(0.85);
+
+    // --- Stage state ---
+    this.waveIndex = -1;
+    this.waveTransitioning = false;
+    this.stageComplete = false;
+    this.boss = null;
+    this.bossBar = this.add.graphics().setDepth(60);
+    this.startWave(0);
+  }
+
+  // --- Waves ---
+  startWave(index) {
+    this.waveIndex = index;
+    this.waveTransitioning = true;
+    const wave = WAVES[index];
+    this.waveLabel.setText(wave.boss ? `WAVE ${index + 1}/5 — BOSS` : `WAVE ${index + 1}/5`);
+    this.showBanner(wave.boss ? 'B O S S' : `WAVE ${index + 1}`, wave.boss ? '#ff6b6b' : '#7fd6ff');
+    this.time.delayedCall(1300, () => {
+      this.spawnWave(index);
+      this.waveTransitioning = false;
+    });
+  }
+
+  spawnWave(index) {
+    const wave = WAVES[index];
+    // Stage 1 is all enemy-02 (and a giant enemy-02 as the boss).
+    if (wave.boss) {
+      const boss = this.enemies.get(GAME_WIDTH / 2, -70, 'enemy-02');
+      if (boss) {
+        boss.spawn(GAME_WIDTH / 2, 150, 'enemy-02', { boss: true });
+        this.boss = boss;
+        this.bossMaxHp = boss.hp;
+      }
+      return;
+    }
+    const positions = formationPositions(wave.count);
+    positions.forEach((p) => {
+      const e = this.enemies.get(p.x, -70, 'enemy-02');
+      if (e) e.spawn(p.x, p.y, 'enemy-02');
+    });
+  }
+
+  onEnemyKilled(wasBoss) {
+    if (wasBoss) { this.boss = null; this.bossBar.clear(); this.completeStage(); return; }
+    if (this.stageComplete || this.waveTransitioning) return;
+    if (this.enemies.countActive(true) === 0) {
+      if (this.waveIndex + 1 < WAVES.length) this.startWave(this.waveIndex + 1);
+    }
+  }
+
+  completeStage() {
+    this.stageComplete = true;
+    this.waveLabel.setText('STAGE 1 CLEARED');
+    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 24, 'STAGE 1 COMPLETE',
+      { fontFamily: 'monospace', fontSize: '30px', color: '#9dff9d', fontStyle: 'bold' })
+      .setOrigin(0.5).setDepth(100);
+    this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 18, 'Stage 2 coming soon...',
+      { fontFamily: 'monospace', fontSize: '15px', color: '#ffffff' })
+      .setOrigin(0.5).setDepth(100).setAlpha(0.85);
+  }
+
+  updateBossBar() {
+    const g = this.bossBar;
+    g.clear();
+    if (!this.boss || !this.boss.active) return;
+    const w = 150, h = 10;
+    const x = Phaser.Math.Clamp(this.boss.x - w / 2, 6, GAME_WIDTH - w - 6);
+    const y = Math.max(10, this.boss.y - this.boss.displayHeight / 2 - 16);
+    const pct = Phaser.Math.Clamp(this.boss.hp / this.bossMaxHp, 0, 1);
+    const fill = pct > 0.5 ? 0x66dd66 : pct > 0.25 ? 0xe6c84a : 0xe05555;
+    g.fillStyle(0x000000, 0.55); g.fillRect(x - 2, y - 2, w + 4, h + 4);
+    g.fillStyle(0x3a1414, 1);    g.fillRect(x, y, w, h);
+    g.fillStyle(fill, 1);        g.fillRect(x, y, w * pct, h);
+    g.lineStyle(1, 0xffffff, 0.4); g.strokeRect(x, y, w, h);
+  }
+
+  showBanner(text, color) {
+    const t = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 40, text,
+      { fontFamily: 'monospace', fontSize: '40px', color, fontStyle: 'bold' })
+      .setOrigin(0.5).setDepth(100).setAlpha(0);
+    this.tweens.add({ targets: t, alpha: 1, duration: 300, yoyo: true, hold: 650, onComplete: () => t.destroy() });
   }
 
   // --- Firing helpers ---
@@ -227,54 +348,47 @@ class GameScene extends Phaser.Scene {
     b.setVelocity(0, -BULLET_SPEED);
   }
 
-  fireEnemyBullet(x, y) {
+  fireEnemyBullet(x, y, vx = 0) {
     const b = this.enemyBullets.get(x, y);
     if (!b) return;
+    b.setTexture('bolt');
     b.setActive(true).setVisible(true);
     b.body.enable = true;
-    b.setAngle(90).setTint(0xff5a5a);
+    // point the bolt along its travel direction
+    b.setAngle(Phaser.Math.RadToDeg(Math.atan2(ENEMY_BULLET_SPEED, vx))).setTint(0xff5a5a);
     b.body.setSize(16, 16, true);
     b.play('bolt-fly');
-    b.setVelocity(0, ENEMY_BULLET_SPEED);
+    b.setVelocity(vx, ENEMY_BULLET_SPEED);
   }
 
-  spawnEnemy() {
-    if (this.enemies.countActive(true) >= MAX_ENEMIES) return;
-    const typeKeys = Object.keys(ENEMY_TYPES);
-    const typeKey = typeKeys[Math.floor(Math.random() * typeKeys.length)];
-    const x = Phaser.Math.Between(40, GAME_WIDTH - 40);
-    const enemy = this.enemies.get(x, -40, typeKey);
-    if (!enemy) return;
-    enemy.spawn(x, typeKey);
-  }
-
-  spawnExplosion(x, y) {
-    const boom = this.add.sprite(x, y, 'explosion').play('explode');
+  spawnExplosion(x, y, scale = 1) {
+    const boom = this.add.sprite(x, y, 'explosion').setScale(scale).setDepth(20).play('explode');
     boom.once('animationcomplete', () => boom.destroy());
   }
 
   // --- Collision handlers ---
-  onBulletHitsEnemy(bullet, enemy) {
+  onBulletHitsEnemy(a, b) {
+    const bullet = a instanceof Enemy ? b : a;
+    const enemy = a instanceof Enemy ? a : b;
     if (!bullet.active || !enemy.active) return;
     this.recycleBullet(this.playerBullets, bullet);
-    enemy.takeDamage(1, this.time.now);
+    enemy.takeDamage(1);
   }
 
-  onEnemyBulletHitsPlayer(ship, bullet) {
-    // overlap(group, sprite) -> args are (sprite? , group member?) order can vary; detect
-    const b = bullet.texture && bullet.texture.key === 'bolt' ? bullet : ship;
-    const s = b === bullet ? ship : bullet;
-    if (!b.active) return;
-    this.recycleBullet(this.enemyBullets, b);
-    if (s.owner) s.owner.hit(this.time.now);
+  onEnemyBulletHitsPlayer(a, b) {
+    const bullet = a.texture && a.texture.key === 'bolt' ? a : b;
+    const ship = bullet === a ? b : a;
+    if (!bullet.active) return;
+    this.recycleBullet(this.enemyBullets, bullet);
+    if (ship.owner) ship.owner.hit(this.time.now);
   }
 
   onEnemyTouchesPlayer(a, b) {
     const enemy = a instanceof Enemy ? a : b;
     const ship = enemy === a ? b : a;
     if (!enemy.active) return;
-    enemy.die();
     if (ship.owner) ship.owner.hit(this.time.now);
+    if (!enemy.isBoss) enemy.die();
   }
 
   recycleBullet(group, b) {
@@ -285,17 +399,16 @@ class GameScene extends Phaser.Scene {
 
   update(time, delta) {
     const dt = delta / 1000;
-    this.bgBack.tilePositionY -= BG_BACK_SPEED * dt;
-    this.bgStars.tilePositionY -= BG_STARS_SPEED * dt;
+    this.bgSpace.tilePositionY -= BG_SPACE_SPEED * dt;
 
     for (const p of this.players) p.update(time);
 
-    // Recycle player bullets off the top
+    this.updateBossBar();
+
     this.playerBullets.children.each((b) => {
       if (b.active && b.y < -40) this.recycleBullet(this.playerBullets, b);
       return true;
     });
-    // Recycle enemy bullets off the bottom
     this.enemyBullets.children.each((b) => {
       if (b.active && b.y > GAME_HEIGHT + 40) this.recycleBullet(this.enemyBullets, b);
       return true;
