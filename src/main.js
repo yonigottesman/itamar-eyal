@@ -3,6 +3,8 @@
 // culminating in a giant-frog boss. Clearing the boss ends the stage.
 // Built with Phaser 3.
 
+import { preloadLevel2, createLevel2Anims, ForestScene } from './level2.js';
+
 const GAME_WIDTH = 480;
 const GAME_HEIGHT = 720;
 
@@ -285,6 +287,7 @@ class PreloadScene extends Phaser.Scene {
     this.load.image('gem-yellow', 'assets/gem-yellow.png');
     this.load.image('gem-magenta', 'assets/gem-magenta.png');
     this.load.image('gem-blue', 'assets/gem-blue.png');
+    preloadLevel2(this);
   }
 
   create() {
@@ -297,6 +300,7 @@ class PreloadScene extends Phaser.Scene {
       this.anims.create({ key: `${key}-idle`, frames: this.anims.generateFrameNumbers(key, { start: 0, end: cfg.frames - 1 }), frameRate: 8, repeat: -1 });
     }
     this.anims.create({ key: 'explode', frames: this.anims.generateFrameNumbers('explosion', { start: 0, end: 6 }), frameRate: 18, repeat: 0 });
+    createLevel2Anims(this);
     this.scene.start('menu');
   }
 }
@@ -319,29 +323,39 @@ class MenuScene extends Phaser.Scene {
     this.add.sprite(cx - 46, 285, 'ship-red', 2).setScale(1.6);
     this.add.sprite(cx + 46, 285, 'ship-yellow', 2).setScale(1.6);
 
-    // Start button
-    const btn = this.add.text(cx, 400, '  START  ', {
-      fontFamily: 'monospace', fontSize: '30px', color: '#0a0a12',
-      backgroundColor: '#9de1ff', fontStyle: 'bold', padding: { x: 22, y: 12 },
+    // Level 1 button
+    const btn = this.add.text(cx, 388, ' LEVEL 1 · SPACE SHOOTER ', {
+      fontFamily: 'monospace', fontSize: '20px', color: '#0a0a12',
+      backgroundColor: '#9de1ff', fontStyle: 'bold', padding: { x: 16, y: 11 },
     }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-    btn.on('pointerover', () => btn.setScale(1.08));
+    btn.on('pointerover', () => btn.setScale(1.06));
     btn.on('pointerout', () => btn.setScale(1));
-    btn.on('pointerdown', () => this.startGame());
+    btn.on('pointerdown', () => this.startGame('game'));
 
-    this.add.text(cx, 470, 'or press SPACE / ENTER', { fontFamily: 'monospace', fontSize: '13px', color: '#9de1ff' }).setOrigin(0.5).setAlpha(0.7);
+    // Level 2 button — jump straight into the forest brawler
+    const btn2 = this.add.text(cx, 452, ' LEVEL 2 · FOREST BRAWLER ', {
+      fontFamily: 'monospace', fontSize: '20px', color: '#0a0a12',
+      backgroundColor: '#9dff9d', fontStyle: 'bold', padding: { x: 16, y: 11 },
+    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+    btn2.on('pointerover', () => btn2.setScale(1.06));
+    btn2.on('pointerout', () => btn2.setScale(1));
+    btn2.on('pointerdown', () => this.startGame('forest'));
 
-    this.add.text(cx, 560, 'P1 red: DFGR + A', { fontFamily: 'monospace', fontSize: '13px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.9);
-    this.add.text(cx, 582, 'P2 yellow: ARROWS + ENTER', { fontFamily: 'monospace', fontSize: '13px', color: '#ffd86b' }).setOrigin(0.5).setAlpha(0.9);
+    this.add.text(cx, 505, 'press 1 or 2 to choose', { fontFamily: 'monospace', fontSize: '13px', color: '#9de1ff' }).setOrigin(0.5).setAlpha(0.7);
+
+    this.add.text(cx, 560, 'L1  P1: DFGR+A   P2: ARROWS+ENTER', { fontFamily: 'monospace', fontSize: '12px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.85);
+    this.add.text(cx, 582, 'L2  Knight: WASD+F   Wizard: ARROWS+ENTER', { fontFamily: 'monospace', fontSize: '12px', color: '#9dff9d' }).setOrigin(0.5).setAlpha(0.85);
     this.add.text(cx, 620, 'Two players · 5 waves · beat the boss', { fontFamily: 'monospace', fontSize: '12px', color: '#ffffff' }).setOrigin(0.5).setAlpha(0.6);
 
-    this.input.keyboard.once('keydown-SPACE', () => this.startGame());
-    this.input.keyboard.once('keydown-ENTER', () => this.startGame());
+    this.input.keyboard.once('keydown-SPACE', () => this.startGame('game'));
+    this.input.keyboard.once('keydown-ONE', () => this.startGame('game'));
+    this.input.keyboard.once('keydown-TWO', () => this.startGame('forest'));
   }
 
-  startGame() {
+  startGame(scene) {
     if (this.starting) return;
     this.starting = true;
-    this.scene.start('game');
+    this.scene.start(scene);
   }
 
   update(_time, delta) {
@@ -687,7 +701,7 @@ const config = {
   backgroundColor: '#05060f',
   physics: { default: 'arcade', arcade: { debug: false } },
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [PreloadScene, MenuScene, GameScene],
+  scene: [PreloadScene, MenuScene, GameScene, ForestScene],
 };
 
 new Phaser.Game(config);
