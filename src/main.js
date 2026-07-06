@@ -54,6 +54,31 @@ function formationPositions(count) {
   return positions;
 }
 
+// Player weapons — firing patterns unlocked by trait pickups.
+// `angles` are degrees offset from straight up; bullet 'own' = the player's
+// default sprite (waveform / pulse).
+const WEAPONS = {
+  default: { angles: [0], fireRate: 180, bullet: 'own', pierce: false },
+  rapid:   { angles: [0], fireRate: 80, bullet: 'own', pierce: false },
+  spread3: { angles: [-45, 0, 45], fireRate: 240, bullet: 'own', pierce: false },
+  spread5: { angles: [-45, -22.5, 0, 22.5, 45], fireRate: 280, bullet: 'own', pierce: false },
+  pierce:  { angles: [0], fireRate: 240, bullet: 'spark', pierce: true },
+};
+
+// Traits drop from above; fly a ship into one to collect it. `weapon: null`
+// means an instant effect (full life) rather than a weapon swap.
+const TRAITS = {
+  life:    { gem: 'gem-red',     label: 'FULL LIFE',  short: '',       color: '#ff6b6b', weapon: null },
+  rapid:   { gem: 'gem-green',   label: 'RAPID FIRE', short: 'RAPID',  color: '#9dff9d', weapon: 'rapid' },
+  spread3: { gem: 'gem-yellow',  label: '3-WAY SHOT', short: '3-WAY',  color: '#ffe066', weapon: 'spread3' },
+  spread5: { gem: 'gem-magenta', label: '5-WAY SHOT', short: '5-WAY',  color: '#ff8ad8', weapon: 'spread5' },
+  pierce:  { gem: 'gem-blue',    label: 'PIERCER',    short: 'PIERCE', color: '#8ab6ff', weapon: 'pierce' },
+};
+const TRAIT_KEYS = Object.keys(TRAITS);
+const PICKUP_SPEED = 110;      // px/sec fall
+const PICKUP_EVERY = 6500;     // ms between drops
+const WEAPON_DURATION = 10000; // ms a special weapon lasts before reverting
+
 // ---------------------------------------------------------------------------
 // Player
 // ---------------------------------------------------------------------------
@@ -68,6 +93,9 @@ class Player {
     this.maxHealth = PLAYER_MAX_HEALTH;
     this.health = this.maxHealth;
     this.startX = x;
+    this.weapon = WEAPONS.default;
+    this.weaponUntil = 0;   // scene-time when the current special weapon expires
+    this.weaponLabel = '';
 
     this.ship = scene.physics.add.sprite(x, GAME_HEIGHT - 110, texture, 2);
     this.ship.setCollideWorldBounds(true);
@@ -79,6 +107,12 @@ class Player {
 
   update(time) {
     if (!this.alive) return;
+    // revert to the default weapon once the special one expires
+    if (this.weaponUntil && time > this.weaponUntil) {
+      this.weapon = WEAPONS.default;
+      this.weaponUntil = 0;
+      this.weaponLabel = '';
+    }
     const c = this.controls;
     const left = c.left.isDown, right = c.right.isDown;
     const up = c.up.isDown, down = c.down.isDown;
@@ -100,8 +134,8 @@ class Player {
     this.thrust.setVisible(this.ship.visible);
 
     if (c.fire.isDown && time > this.lastFired) {
-      this.scene.firePlayerBullet(this.ship.x, this.ship.y - 30, this.bulletKind);
-      this.lastFired = time + FIRE_RATE;
+      this.scene.firePlayerWeapon(this);
+      this.lastFired = time + this.weapon.fireRate;
     }
   }
 
@@ -131,6 +165,9 @@ class Player {
 
   revive() {
     this.health = this.maxHealth;
+    this.weapon = WEAPONS.default;
+    this.weaponUntil = 0;
+    this.weaponLabel = '';
     this.alive = true;
     this.ship.setPosition(this.startX, GAME_HEIGHT - 110);
     this.ship.setVelocity(0, 0);
@@ -241,7 +278,13 @@ class PreloadScene extends Phaser.Scene {
     this.load.spritesheet('enemy-02', 'assets/enemy-02.png', { frameWidth: 48, frameHeight: 48 });
     this.load.spritesheet('enemy-03', 'assets/enemy-03.png', { frameWidth: 48, frameHeight: 48 });
     this.load.spritesheet('explosion', 'assets/enemy-explosion.png', { frameWidth: 80, frameHeight: 80 });
+    this.load.spritesheet('spark', 'assets/spark.png', { frameWidth: 63, frameHeight: 32 });
     this.load.image('bg-space', 'assets/bg-space.png');
+    this.load.image('gem-red', 'assets/gem-red.png');
+    this.load.image('gem-green', 'assets/gem-green.png');
+    this.load.image('gem-yellow', 'assets/gem-yellow.png');
+    this.load.image('gem-magenta', 'assets/gem-magenta.png');
+    this.load.image('gem-blue', 'assets/gem-blue.png');
   }
 
   create() {
@@ -249,6 +292,7 @@ class PreloadScene extends Phaser.Scene {
     this.anims.create({ key: 'bolt-fly', frames: this.anims.generateFrameNumbers('bolt', { start: 0, end: 3 }), frameRate: 16, repeat: -1 });
     this.anims.create({ key: 'waveform-fly', frames: this.anims.generateFrameNumbers('waveform', { start: 0, end: 3 }), frameRate: 16, repeat: -1 });
     this.anims.create({ key: 'pulse-fly', frames: this.anims.generateFrameNumbers('pulse', { start: 0, end: 3 }), frameRate: 16, repeat: -1 });
+    this.anims.create({ key: 'spark-fly', frames: this.anims.generateFrameNumbers('spark', { start: 0, end: 4 }), frameRate: 16, repeat: -1 });
     for (const [key, cfg] of Object.entries(ENEMY_TYPES)) {
       this.anims.create({ key: `${key}-idle`, frames: this.anims.generateFrameNumbers(key, { start: 0, end: cfg.frames - 1 }), frameRate: 8, repeat: -1 });
     }
@@ -315,9 +359,10 @@ class GameScene extends Phaser.Scene {
     this.bgSpace.tileScaleX = this.bgSpace.tileScaleY = GAME_WIDTH / 256;
 
     // --- Groups ---
-    this.playerBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 80 });
+    this.playerBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 120 });
     this.enemyBullets = this.physics.add.group({ defaultKey: 'bolt', maxSize: 120 });
     this.enemies = this.physics.add.group({ classType: Enemy, maxSize: 24, runChildUpdate: true });
+    this.pickups = this.physics.add.group();
 
     // --- Input ---
     const keys = this.input.keyboard.addKeys('A,D,F,G,R,UP,DOWN,LEFT,RIGHT,ENTER');
@@ -334,13 +379,21 @@ class GameScene extends Phaser.Scene {
     for (const p of this.players) {
       this.physics.add.overlap(this.enemyBullets, p.ship, this.onEnemyBulletHitsPlayer, null, this);
       this.physics.add.overlap(this.enemies, p.ship, this.onEnemyTouchesPlayer, null, this);
+      this.physics.add.overlap(this.pickups, p.ship, this.onPickupCollected, null, this);
     }
+
+    // --- Trait drops ---
+    this.time.addEvent({ delay: PICKUP_EVERY, loop: true, callback: this.dropPickup, callbackScope: this });
 
     // --- HUD ---
     this.waveLabel = this.add.text(GAME_WIDTH / 2, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#9de1ff' }).setOrigin(0.5, 0).setDepth(50);
     this.hpText = [
       this.add.text(10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ff8a6b' }).setOrigin(0, 0).setDepth(50),
       this.add.text(GAME_WIDTH - 10, 8, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ffd86b' }).setOrigin(1, 0).setDepth(50),
+    ];
+    this.weaponText = [
+      this.add.text(10, 26, '', { fontFamily: 'monospace', fontSize: '11px', color: '#ffffff' }).setOrigin(0, 0).setDepth(50),
+      this.add.text(GAME_WIDTH - 10, 26, '', { fontFamily: 'monospace', fontSize: '11px', color: '#ffffff' }).setOrigin(1, 0).setDepth(50),
     ];
     this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, 'P1 red: DFGR + A',
       { fontFamily: 'monospace', fontSize: '12px', color: '#ff8a6b' }).setOrigin(0.5).setAlpha(0.85);
@@ -436,12 +489,16 @@ class GameScene extends Phaser.Scene {
 
   updateHud() {
     const labels = ['P1', 'P2'];
+    const now = this.time.now;
     this.players.forEach((p, i) => {
       let s;
       if (p.alive) s = `${labels[i]} ` + '♥'.repeat(p.health);
       else if (this.pendingRevive === p) s = `${labels[i]} DOWN ${this.reviveProgress}/${KILLS_TO_REVIVE}`;
       else s = `${labels[i]} OUT`;
       this.hpText[i].setText(s);
+
+      const active = p.alive && p.weaponUntil > now;
+      this.weaponText[i].setText(active ? `${p.weaponLabel} ${Math.ceil((p.weaponUntil - now) / 1000)}s` : '');
     });
   }
 
@@ -480,16 +537,29 @@ class GameScene extends Phaser.Scene {
   }
 
   // --- Firing helpers ---
-  firePlayerBullet(x, y, kind = 'bolt') {
+  firePlayerWeapon(player) {
+    const w = player.weapon;
+    const kind = w.bullet === 'own' ? player.bulletKind : w.bullet;
+    const x = player.ship.x, y = player.ship.y - 30;
+    for (const ang of w.angles) this.spawnPlayerBullet(x, y, kind, ang, w.pierce);
+  }
+
+  spawnPlayerBullet(x, y, kind, angleDeg, pierce) {
     const b = this.playerBullets.get(x, y, kind);
     if (!b) return;
     b.setTexture(kind);
     b.setActive(true).setVisible(true);
     b.body.enable = true;
-    b.setAngle(-90).clearTint();
+    b.clearTint();
     b.body.setSize(16, 16, true);
     b.play(`${kind}-fly`);
-    b.setVelocity(0, -BULLET_SPEED);
+    const rad = Phaser.Math.DegToRad(angleDeg);
+    const vx = BULLET_SPEED * Math.sin(rad);
+    const vy = -BULLET_SPEED * Math.cos(rad);
+    b.setVelocity(vx, vy);
+    b.setAngle(Phaser.Math.RadToDeg(Math.atan2(vy, vx)));   // face travel direction
+    b.pierce = pierce;
+    b.pierceHits = pierce ? new Set() : null;
   }
 
   fireEnemyBullet(x, y, vx = 0) {
@@ -515,8 +585,51 @@ class GameScene extends Phaser.Scene {
     const bullet = a instanceof Enemy ? b : a;
     const enemy = a instanceof Enemy ? a : b;
     if (!bullet.active || !enemy.active) return;
-    this.recycleBullet(this.playerBullets, bullet);
-    enemy.takeDamage(1);
+    if (bullet.pierce) {
+      // spear through: damage each enemy once, keep flying
+      if (bullet.pierceHits.has(enemy)) return;
+      bullet.pierceHits.add(enemy);
+      enemy.takeDamage(1);
+    } else {
+      this.recycleBullet(this.playerBullets, bullet);
+      enemy.takeDamage(1);
+    }
+  }
+
+  // --- Trait pickups ---
+  dropPickup() {
+    if (this.stageComplete || this.gameIsOver) return;
+    const key = TRAIT_KEYS[Math.floor(Math.random() * TRAIT_KEYS.length)];
+    const x = Phaser.Math.Between(40, GAME_WIDTH - 40);
+    const p = this.pickups.create(x, -20, TRAITS[key].gem);
+    p.traitKey = key;
+    p.setScale(1.6).setDepth(15);
+    p.body.setVelocityY(PICKUP_SPEED);
+    this.tweens.add({ targets: p, scale: 2.0, duration: 500, yoyo: true, repeat: -1 });
+  }
+
+  onPickupCollected(a, b) {
+    const ship = a.owner ? a : b;
+    const pickup = a.owner ? b : a;
+    if (!ship.owner || !ship.owner.alive || !pickup.active) return;
+    const player = ship.owner;
+    const trait = TRAITS[pickup.traitKey];
+    if (trait.weapon) {
+      player.weapon = WEAPONS[trait.weapon];
+      player.weaponUntil = this.time.now + WEAPON_DURATION; // lasts 10s, resets on re-pickup
+      player.weaponLabel = trait.short;
+    } else {
+      player.health = player.maxHealth;
+    }
+    this.floatText(pickup.x, pickup.y, trait.label, trait.color);
+    this.tweens.killTweensOf(pickup);
+    pickup.destroy();
+  }
+
+  floatText(x, y, text, color) {
+    const t = this.add.text(x, y, text, { fontFamily: 'monospace', fontSize: '14px', color, fontStyle: 'bold' })
+      .setOrigin(0.5).setDepth(80);
+    this.tweens.add({ targets: t, y: y - 42, alpha: 0, duration: 900, onComplete: () => t.destroy() });
   }
 
   onEnemyBulletHitsPlayer(a, b) {
@@ -556,6 +669,10 @@ class GameScene extends Phaser.Scene {
     });
     this.enemyBullets.children.each((b) => {
       if (b.active && b.y > GAME_HEIGHT + 40) this.recycleBullet(this.enemyBullets, b);
+      return true;
+    });
+    this.pickups.children.each((p) => {
+      if (p.active && p.y > GAME_HEIGHT + 30) { this.tweens.killTweensOf(p); p.destroy(); }
       return true;
     });
   }
